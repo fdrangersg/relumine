@@ -15,6 +15,7 @@ namespace Relumine.Native
         private readonly PlayerInput[] _inputs = new PlayerInput[1];
         private EntitySnapshot[] _snapshots = new EntitySnapshot[32];
         private SimEvent[] _events = new SimEvent[32];
+        private DebugBox[] _debugBoxes = new DebugBox[64];
 
         /// <summary>ABI version these bindings were written against.</summary>
         public static uint BindingAbiVersion => SimNative.AbiVersion;
@@ -83,8 +84,30 @@ namespace Relumine.Native
         }
 
         /// <summary>
-        /// Replaces the tuning data without resetting the world. If the data
-        /// is rejected the previous data stays in effect.
+        /// Every hurtbox and active hitbox in world space, for debug drawing.
+        /// The returned span is only valid until the next call on this world.
+        /// </summary>
+        public ReadOnlySpan<DebugBox> ReadDebugBoxes()
+        {
+            var handle = Handle;
+            var status = SimNative.relumine_world_debug_boxes(
+                handle, _debugBoxes, (UIntPtr)_debugBoxes.Length, out var count);
+            if (status == (int)SimStatus.BufferTooSmall)
+            {
+                _debugBoxes = new DebugBox[GrownCapacity(count)];
+                status = SimNative.relumine_world_debug_boxes(
+                    handle, _debugBoxes, (UIntPtr)_debugBoxes.Length, out count);
+            }
+
+            Check(status);
+            return new ReadOnlySpan<DebugBox>(_debugBoxes, 0, (int)count);
+        }
+
+        /// <summary>
+        /// Replaces the tuning data without resetting the world: positions,
+        /// hp and states are kept, animations restart and an attack in
+        /// progress is dropped. If the data is rejected the previous data
+        /// stays in effect.
         /// </summary>
         public void ReloadData(byte[] data)
         {

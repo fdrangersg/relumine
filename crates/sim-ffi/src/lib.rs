@@ -16,7 +16,8 @@
 //! - A world must not be used from two threads at the same time.
 //!
 //! Any change to an exported signature, a status code, or the layout or
-//! meaning of [`PlayerInput`], [`EntitySnapshot`] or [`Event`] must bump
+//! meaning of [`PlayerInput`], [`EntitySnapshot`], [`Event`] or [`DebugBox`]
+//! must bump
 //! [`ABI_VERSION`] and be mirrored in `client/Assets/Scripts/Native/`.
 
 use std::any::Any;
@@ -24,11 +25,11 @@ use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{ptr, slice};
 
-use sim::{EntitySnapshot, Event, PlayerInput, World};
+use sim::{DebugBox, EntitySnapshot, Event, PlayerInput, World};
 
 /// Checked in [`relumine_world_create`] against the version the client was
 /// built for.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 pub const RELUMINE_OK: i32 = 0;
 /// A required pointer argument was null.
@@ -141,7 +142,7 @@ unsafe fn bytes_from_raw<'a>(data: *const u8, len: usize) -> Result<&'a [u8], Fa
 }
 
 /// Copies `items` into the caller's buffer following the buffer protocol
-/// shared by snapshot and event reads: the required count is always written
+/// shared by snapshot, event and debug-box reads: the required count is always written
 /// to `out_count`; if `capacity` is too small nothing is copied.
 ///
 /// # Safety
@@ -343,6 +344,30 @@ pub unsafe extern "C" fn relumine_world_drain_events(
     }
 }
 
+/// Writes every hurtbox and active hitbox, in world space, into `out` and
+/// their count into `out_count`, for debug drawing. Returns
+/// `RELUMINE_ERR_BUFFER_TOO_SMALL` (with the required count in `out_count`)
+/// if `capacity` is too small.
+///
+/// # Safety
+/// `world` must be null or a live handle. `out` must be valid for writes of
+/// `capacity` elements unless `capacity` is 0. `out_count` must be null or
+/// valid for a write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn relumine_world_debug_boxes(
+    world: *mut WorldHandle,
+    out: *mut DebugBox,
+    capacity: usize,
+    out_count: *mut usize,
+) -> i32 {
+    // SAFETY: forwarded from this function's contract.
+    unsafe {
+        with_world(world, |world| {
+            copy_out(world.debug_boxes().into_iter(), out, capacity, out_count)
+        })
+    }
+}
+
 /// Replaces the world's tuning data without resetting its state, so data
 /// can be retuned without restarting the editor. On
 /// `RELUMINE_ERR_INVALID_DATA` the previous data stays in effect.
@@ -370,11 +395,14 @@ pub unsafe extern "C" fn relumine_world_reload_data(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim::buttons::{JUMP, RIGHT};
-    use sim::{EventKind, Fx};
+    use sim::buttons::{ATTACK, JUMP, RIGHT};
+    use sim::{DebugBoxKind, EventKind, Fx, State};
     use std::mem::{align_of, size_of};
 
-    const DATA: &[u8] = include_bytes!("../../../data/game.json");
+    /// The sim crate's test fixture: fixed numbers, unlike `data/game.json`.
+    /// The hero (id 1) walks 4 per tick from (100, 100); its jab connects
+    /// with the dummy (id 2) on the fourth tick after the press.
+    const DATA: &[u8] = include_bytes!("../../sim/tests/fixtures/basic.json");
 
     fn create(data: &[u8]) -> *mut WorldHandle {
         let mut world = ptr::null_mut();
@@ -402,15 +430,38 @@ mod tests {
         x: 0,
         y: 0,
         z: 0,
+        hp: 0,
+        max_hp: 0,
+        kind: 0,
+        anim: 0,
+        frame: 0,
+        hitstop: 0,
+        state: 0,
         facing: 0,
-        action: 0,
-        action_tick: 0,
+        reserved: 0,
     };
 
     const EMPTY_EVENT: Event = Event {
         tick: 0,
         kind: 0,
         entity: 0,
+        other: 0,
+        value: 0,
+        param: 0,
+        x: 0,
+        y: 0,
+        z: 0,
+    };
+
+    const EMPTY_BOX: DebugBox = DebugBox {
+        entity: 0,
+        kind: 0,
+        x_min: 0,
+        x_max: 0,
+        z_min: 0,
+        z_max: 0,
+        y: 0,
+        depth: 0,
     };
 
     /// These layouts are mirrored by hand in C#. If this test fails, the ABI
@@ -423,17 +474,18 @@ mod tests {
         );
         assert_eq!(
             (size_of::<EntitySnapshot>(), align_of::<EntitySnapshot>()),
-            (20, 4)
+            (36, 4)
         );
-        assert_eq!((size_of::<Event>(), align_of::<Event>()), (12, 4));
-        assert_eq!(relumine_abi_version(), 1);
+        assert_eq!((size_of::<Event>(), align_of::<Event>()), (36, 4));
+        assert_eq!((size_of::<DebugBox>(), align_of::<DebugBox>()), (32, 4));
+        assert_eq!(relumine_abi_version(), 2);
     }
 
     #[test]
     fn full_round_trip() {
         let world = create(DATA);
 
-        for _ in 0..10 {
+        for _ in 0..5 {
             step(world, RIGHT);
         }
         step(world, RIGHT | JUMP);
@@ -444,12 +496,15 @@ mod tests {
             relumine_world_snapshot(world, snapshots.as_mut_ptr(), snapshots.len(), &mut count)
         };
         assert_eq!(status, RELUMINE_OK, "{}", last_error());
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
         let player = snapshots[0];
-        assert_eq!(player.id, 1);
-        assert!(player.x > Fx::from_int(200).raw());
-        assert!(player.z > 0);
+        assert_eq!((player.id, player.kind), (1, 1));
+        assert_eq!(player.x, Fx::from_int(124).raw());
+        assert_eq!(player.z, Fx::from_int(10).raw());
         assert_eq!(player.facing, 1);
+        assert_eq!(player.state, State::Jump as u8);
+        assert_eq!((player.hp, player.max_hp), (100, 100));
+        assert_eq!((snapshots[1].id, snapshots[1].kind), (2, 2));
 
         let mut events = [EMPTY_EVENT; 8];
         let status = unsafe {
@@ -458,12 +513,8 @@ mod tests {
         assert_eq!(status, RELUMINE_OK, "{}", last_error());
         assert_eq!(count, 1);
         assert_eq!(
-            events[0],
-            Event {
-                tick: 11,
-                kind: EventKind::Jumped as u32,
-                entity: 1
-            }
+            (events[0].tick, events[0].kind, events[0].entity),
+            (6, EventKind::Jumped as u32, 1)
         );
 
         // Drained events are gone.
@@ -476,10 +527,74 @@ mod tests {
     }
 
     #[test]
+    fn hit_crosses_the_boundary_intact() {
+        let world = create(DATA);
+        step(world, ATTACK);
+        for _ in 0..3 {
+            step(world, 0);
+        }
+
+        let mut events = [EMPTY_EVENT; 8];
+        let mut count = 0;
+        let status = unsafe {
+            relumine_world_drain_events(world, events.as_mut_ptr(), events.len(), &mut count)
+        };
+        assert_eq!(status, RELUMINE_OK, "{}", last_error());
+        assert_eq!(count, 1);
+        assert_eq!(
+            events[0],
+            Event {
+                tick: 4,
+                kind: EventKind::Hit as u32,
+                entity: 2,
+                other: 1,
+                value: 10,
+                param: 3,
+                x: Fx::from_int(155).raw(),
+                y: Fx::from_int(100).raw(),
+                z: Fx::from_int(55).raw(),
+            }
+        );
+
+        let mut boxes = [EMPTY_BOX; 8];
+        let status = unsafe {
+            relumine_world_debug_boxes(world, boxes.as_mut_ptr(), boxes.len(), &mut count)
+        };
+        assert_eq!(status, RELUMINE_OK, "{}", last_error());
+        assert_eq!(count, 3);
+        assert_eq!(
+            boxes[1],
+            DebugBox {
+                entity: 1,
+                kind: DebugBoxKind::Hit as u32,
+                x_min: Fx::from_int(110).raw(),
+                x_max: Fx::from_int(170).raw(),
+                z_min: Fx::from_int(40).raw(),
+                z_max: Fx::from_int(70).raw(),
+                y: Fx::from_int(100).raw(),
+                depth: Fx::from_int(20).raw(),
+            }
+        );
+
+        let mut snapshots = [EMPTY_SNAPSHOT; 4];
+        let status = unsafe {
+            relumine_world_snapshot(world, snapshots.as_mut_ptr(), snapshots.len(), &mut count)
+        };
+        assert_eq!(status, RELUMINE_OK, "{}", last_error());
+        let (hero, dummy) = (snapshots[0], snapshots[1]);
+        assert_eq!((hero.anim, hero.frame, hero.hitstop), (10, 1, 3));
+        assert_eq!((dummy.hp, dummy.max_hp, dummy.hitstop), (40, 50, 3));
+        assert_eq!(dummy.state, State::Hurt as u8);
+        assert_eq!(dummy.facing, -1);
+
+        assert_eq!(unsafe { relumine_world_destroy(world) }, RELUMINE_OK);
+    }
+
+    #[test]
     fn create_rejects_abi_mismatch() {
         let mut world = ptr::dangling_mut();
         let status = unsafe {
-            relumine_world_create(DATA.as_ptr(), DATA.len(), 0, ABI_VERSION + 1, &mut world)
+            relumine_world_create(DATA.as_ptr(), DATA.len(), 0, ABI_VERSION - 1, &mut world)
         };
         assert_eq!(status, RELUMINE_ERR_ABI_MISMATCH);
         assert!(world.is_null());
@@ -524,6 +639,9 @@ mod tests {
         let mut count = 0;
         let status = unsafe { relumine_world_snapshot(world, ptr::null_mut(), 4, &mut count) };
         assert_eq!(status, RELUMINE_ERR_NULL_POINTER);
+        let status =
+            unsafe { relumine_world_debug_boxes(world, ptr::null_mut(), 0, ptr::null_mut()) };
+        assert_eq!(status, RELUMINE_ERR_NULL_POINTER);
 
         // A null handle is fine to destroy, and missing inputs are neutral.
         assert_eq!(
@@ -544,7 +662,17 @@ mod tests {
 
         let mut count = 0;
         let status = unsafe { relumine_world_snapshot(world, ptr::null_mut(), 0, &mut count) };
-        assert_eq!((status, count), (RELUMINE_ERR_BUFFER_TOO_SMALL, 1));
+        assert_eq!((status, count), (RELUMINE_ERR_BUFFER_TOO_SMALL, 2));
+
+        let mut one_snapshot = [EMPTY_SNAPSHOT; 1];
+        let status =
+            unsafe { relumine_world_snapshot(world, one_snapshot.as_mut_ptr(), 1, &mut count) };
+        assert_eq!((status, count), (RELUMINE_ERR_BUFFER_TOO_SMALL, 2));
+        assert_eq!(one_snapshot[0], EMPTY_SNAPSHOT, "nothing may be written");
+
+        count = 0;
+        let status = unsafe { relumine_world_debug_boxes(world, ptr::null_mut(), 0, &mut count) };
+        assert_eq!((status, count), (RELUMINE_ERR_BUFFER_TOO_SMALL, 2));
 
         count = 0;
         let status = unsafe { relumine_world_drain_events(world, ptr::null_mut(), 0, &mut count) };
@@ -573,6 +701,15 @@ mod tests {
         assert_eq!(status, RELUMINE_OK, "{}", last_error());
         step(world, RIGHT);
 
+        assert_eq!(unsafe { relumine_world_destroy(world) }, RELUMINE_OK);
+    }
+
+    /// The data the game ships with must be accepted through the boundary.
+    #[test]
+    fn shipped_data_creates_a_world() {
+        let shipped = include_bytes!("../../../data/game.json");
+        let world = create(shipped);
+        step(world, ATTACK);
         assert_eq!(unsafe { relumine_world_destroy(world) }, RELUMINE_OK);
     }
 

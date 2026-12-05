@@ -7,10 +7,11 @@ using UnityEngine;
 namespace Relumine.Game
 {
     /// <summary>
-    /// Draws the simulation with placeholder shapes: a floor for the room and
-    /// a box with a shadow per entity, interpolated between the runner's two
-    /// latest snapshots. Presentation only; nothing here feeds back into the
-    /// simulation.
+    /// Draws the simulation with placeholder shapes: a floor for the room, a
+    /// box with a shadow and a health bar per entity, hit sparks, and an
+    /// optional overlay of the simulation's collision boxes. Entities are
+    /// interpolated between the runner's two latest snapshots. Presentation
+    /// only; nothing here feeds back into the simulation.
     /// </summary>
     [RequireComponent(typeof(SimRunner))]
     public sealed class WorldView : MonoBehaviour
@@ -22,27 +23,45 @@ namespace Relumine.Game
         private const float CameraHeightAboveFloorCentre = 1.2f;
         private const int FloorSortingOrder = -32000;
         private const int ShadowSortingOrder = -31000;
+        private const int SparkSortingOrder = 31000;
+        private const int DebugSortingOrder = 32000;
+        private const float SparkSeconds = 0.12f;
 
         private static readonly Color BackgroundColor = new Color(0.09f, 0.10f, 0.14f);
         private static readonly Color FloorColor = new Color(0.24f, 0.27f, 0.33f);
         private static readonly Color FloorLineColor = new Color(0.31f, 0.35f, 0.42f);
-        private static readonly Color BodyColor = new Color(0.93f, 0.76f, 0.35f);
         private static readonly Color NoseColor = new Color(0.98f, 0.93f, 0.80f);
         private static readonly Color ShadowColor = new Color(0f, 0f, 0f, 0.45f);
+        private static readonly Color HitFlashColor = Color.white;
+        private static readonly Color HealthBackColor = new Color(0f, 0f, 0f, 0.6f);
+        private static readonly Color HealthFillColor = new Color(0.85f, 0.25f, 0.25f);
+        private static readonly Color SparkColor = new Color(1f, 0.95f, 0.6f);
+        private static readonly Color HurtBoxColor = new Color(0.2f, 0.9f, 0.4f, 0.22f);
+        private static readonly Color HitBoxColor = new Color(1f, 0.2f, 0.2f, 0.55f);
+
+        /// <summary>Whether the simulation's collision boxes are drawn. Toggled with F1.</summary>
+        public bool ShowDebugBoxes = true;
 
         private SimRunner _runner;
         private Camera _camera;
         private Sprite _square;
         private Transform _floor;
+        private Transform _overlay;
         private Vector2 _roomSize;
         private readonly Dictionary<uint, EntityView> _views = new Dictionary<uint, EntityView>();
         private readonly List<uint> _stale = new List<uint>();
+        private readonly List<SpriteRenderer> _debugQuads = new List<SpriteRenderer>();
+        private readonly List<Spark> _sparks = new List<Spark>();
 
         private void Awake()
         {
             _runner = GetComponent<SimRunner>();
             _square = CreateSquareSprite();
             _runner.DataReloaded += BuildFloor;
+            _runner.EventRaised += OnSimEvent;
+
+            _overlay = new GameObject("Overlay").transform;
+            _overlay.SetParent(transform, false);
         }
 
         private void Start()
@@ -67,10 +86,25 @@ namespace Relumine.Game
             if (_runner != null)
             {
                 _runner.DataReloaded -= BuildFloor;
+                _runner.EventRaised -= OnSimEvent;
             }
         }
 
         private void LateUpdate()
+        {
+            if (GameInput.ToggleDebugBoxesPressed())
+            {
+                ShowDebugBoxes = !ShowDebugBoxes;
+            }
+
+            _runner.CollectDebugBoxes = ShowDebugBoxes;
+
+            UpdateEntities();
+            UpdateSparks();
+            UpdateDebugBoxes();
+        }
+
+        private void UpdateEntities()
         {
             var current = _runner.Current;
             var previous = _runner.Previous;
@@ -85,7 +119,7 @@ namespace Relumine.Game
                 var from = FindById(previous, to.Id, to);
                 if (!_views.TryGetValue(to.Id, out var view))
                 {
-                    view = new EntityView(to.Id, _square, transform);
+                    view = new EntityView(to.Id, KindVisual.For(to.Kind), _square, transform);
                     _views.Add(to.Id, view);
                 }
 
@@ -128,6 +162,83 @@ namespace Relumine.Game
             _camera.transform.position = new Vector3(x, y, _camera.transform.position.z);
         }
 
+        private void OnSimEvent(SimEvent simEvent)
+        {
+            if (simEvent.Kind != (uint)SimEventKind.Hit)
+            {
+                return;
+            }
+
+            // Bigger hits (longer hitstop) get a bigger spark.
+            var size = 0.18f + 0.03f * simEvent.Param;
+            var position = ToScreen(simEvent.X, simEvent.Y, simEvent.Z);
+            var renderer = AddQuad(_overlay, "Spark", position - new Vector2(size * 0.5f, size * 0.5f),
+                new Vector2(size, size), SparkColor, SparkSortingOrder);
+            renderer.transform.localRotation = Quaternion.Euler(0f, 0f, 45f);
+            _sparks.Add(new Spark { Renderer = renderer, SecondsLeft = SparkSeconds });
+        }
+
+        private void UpdateSparks()
+        {
+            for (var i = _sparks.Count - 1; i >= 0; i--)
+            {
+                var spark = _sparks[i];
+                spark.SecondsLeft -= Time.deltaTime;
+                if (spark.SecondsLeft <= 0f)
+                {
+                    Destroy(spark.Renderer.gameObject);
+                    _sparks.RemoveAt(i);
+                    continue;
+                }
+
+                var color = SparkColor;
+                color.a = spark.SecondsLeft / SparkSeconds;
+                spark.Renderer.color = color;
+                _sparks[i] = spark;
+            }
+        }
+
+        /// <summary>
+        /// Draws the boxes the simulation actually tests. They are as of the
+        /// latest tick, not interpolated, so they can lead the drawn bodies by
+        /// a fraction of a tick.
+        /// </summary>
+        private void UpdateDebugBoxes()
+        {
+            var boxes = _runner.DebugBoxes;
+            var count = ShowDebugBoxes ? boxes.Count : 0;
+
+            while (_debugQuads.Count < count)
+            {
+                _debugQuads.Add(AddQuad(_overlay, "Box", Vector2.zero, Vector2.one, Color.white, DebugSortingOrder));
+            }
+
+            for (var i = 0; i < _debugQuads.Count; i++)
+            {
+                var quad = _debugQuads[i];
+                quad.enabled = i < count;
+                if (i >= count)
+                {
+                    continue;
+                }
+
+                var box = boxes[i];
+                var bottomLeft = ToScreen(box.XMin, box.Y, box.ZMin);
+                var topRight = ToScreen(box.XMax, box.Y, box.ZMax);
+                PlaceQuad(quad.transform, bottomLeft, topRight - bottomLeft);
+                quad.color = box.Kind == (uint)DebugBoxKind.Hit ? HitBoxColor : HurtBoxColor;
+            }
+        }
+
+        /// <summary>
+        /// Simulation position to Unity position: height is drawn as extra
+        /// screen-space Y on top of depth.
+        /// </summary>
+        private static Vector2 ToScreen(int rawX, int rawY, int rawZ)
+        {
+            return new Vector2(Fixed.ToFloat(rawX), Fixed.ToFloat(rawY) + Fixed.ToFloat(rawZ)) / PixelsPerUnit;
+        }
+
         /// <summary>
         /// Rebuilds the floor from the room size in the data. The room size is
         /// read here only to draw a reference surface; the simulation applies
@@ -156,16 +267,23 @@ namespace Relumine.Game
             }
         }
 
-        private void AddQuad(Transform parent, string quadName, Vector2 bottomLeft, Vector2 size, Color color, int sortingOrder)
+        private SpriteRenderer AddQuad(Transform parent, string quadName, Vector2 bottomLeft, Vector2 size, Color color, int sortingOrder)
         {
             var quad = new GameObject(quadName).transform;
             quad.SetParent(parent, false);
-            quad.localPosition = new Vector3(bottomLeft.x + size.x * 0.5f, bottomLeft.y, 0f);
-            quad.localScale = new Vector3(size.x, size.y, 1f);
+            PlaceQuad(quad, bottomLeft, size);
             var renderer = quad.gameObject.AddComponent<SpriteRenderer>();
             renderer.sprite = _square;
             renderer.color = color;
             renderer.sortingOrder = sortingOrder;
+            return renderer;
+        }
+
+        // The square sprite's pivot is its bottom centre.
+        private static void PlaceQuad(Transform quad, Vector2 bottomLeft, Vector2 size)
+        {
+            quad.localPosition = new Vector3(bottomLeft.x + size.x * 0.5f, bottomLeft.y, 0f);
+            quad.localScale = new Vector3(size.x, size.y, 1f);
         }
 
         /// <summary>A one-unit white square with its pivot at the bottom centre.</summary>
@@ -194,31 +312,79 @@ namespace Relumine.Game
             public int depth;
         }
 
+        private struct Spark
+        {
+            public SpriteRenderer Renderer;
+            public float SecondsLeft;
+        }
+
+        /// <summary>
+        /// How a kind of entity looks. Keyed by the kind id from the data;
+        /// this table is the client-side mapping from data ids to visuals and
+        /// will point at real sprites once there are any.
+        /// </summary>
+        private readonly struct KindVisual
+        {
+            public readonly Vector2 Size;
+            public readonly Color Color;
+
+            private KindVisual(float widthPixels, float heightPixels, Color color)
+            {
+                Size = new Vector2(widthPixels, heightPixels) / PixelsPerUnit;
+                Color = color;
+            }
+
+            public static KindVisual For(ushort kind)
+            {
+                switch (kind)
+                {
+                    case 1: return new KindVisual(36f, 88f, new Color(0.93f, 0.76f, 0.35f));
+                    case 2: return new KindVisual(44f, 96f, new Color(0.55f, 0.62f, 0.72f));
+                    default: return new KindVisual(40f, 90f, Color.magenta);
+                }
+            }
+        }
+
         private sealed class EntityView
         {
-            private static readonly Vector2 BodySize = new Vector2(0.4f, 0.9f);
             private static readonly Vector2 NoseSize = new Vector2(0.14f, 0.14f);
             private static readonly Vector2 ShadowSize = new Vector2(0.56f, 0.12f);
+            private static readonly Vector2 HealthSize = new Vector2(0.6f, 0.06f);
+            private const float HealthGap = 0.14f;
+            private const float ShakeDistance = 0.03f;
 
             /// <summary>Interpolated position on the floor, ignoring height.</summary>
             public Vector2 GroundPosition { get; private set; }
 
+            private readonly KindVisual _visual;
             private readonly Transform _root;
             private readonly Transform _body;
             private readonly Transform _nose;
-            private readonly Transform _shadow;
+            private readonly Transform _healthBack;
+            private readonly Transform _healthFill;
             private readonly SpriteRenderer _bodyRenderer;
             private readonly SpriteRenderer _noseRenderer;
+            private readonly SpriteRenderer _healthBackRenderer;
+            private readonly SpriteRenderer _healthFillRenderer;
 
-            public EntityView(uint id, Sprite square, Transform parent)
+            public EntityView(uint id, KindVisual visual, Sprite square, Transform parent)
             {
+                _visual = visual;
                 _root = new GameObject($"Entity {id}").transform;
                 _root.SetParent(parent, false);
 
-                _shadow = AddPart("Shadow", square, ShadowSize, ShadowColor, out var shadowRenderer);
+                var shadow = AddPart(_root, "Shadow", square, ShadowSize, ShadowColor, out var shadowRenderer);
+                shadow.localPosition = new Vector3(0f, -ShadowSize.y * 0.5f, 0f);
                 shadowRenderer.sortingOrder = ShadowSortingOrder;
-                _body = AddPart("Body", square, BodySize, BodyColor, out _bodyRenderer);
-                _nose = AddPart("Nose", square, NoseSize, NoseColor, out _noseRenderer);
+
+                _body = AddPart(_root, "Body", square, visual.Size, visual.Color, out _bodyRenderer);
+                // The nose is a child of the body so that it tilts with it;
+                // its size is given in the body's (non-uniform) local scale.
+                _nose = AddPart(_body, "Nose", square,
+                    new Vector2(NoseSize.x / visual.Size.x, NoseSize.y / visual.Size.y), NoseColor, out _noseRenderer);
+
+                _healthBack = AddPart(_root, "Health Back", square, HealthSize, HealthBackColor, out _healthBackRenderer);
+                _healthFill = AddPart(_root, "Health Fill", square, HealthSize, HealthFillColor, out _healthFillRenderer);
             }
 
             public void Apply(EntitySnapshot from, EntitySnapshot to, float alpha)
@@ -228,15 +394,69 @@ namespace Relumine.Game
                 var z = Mathf.Lerp(Fixed.ToFloat(from.Z), Fixed.ToFloat(to.Z), alpha) / PixelsPerUnit;
                 GroundPosition = new Vector2(x, y);
 
-                // Height is drawn as extra screen-space Y; depth decides draw order.
-                _root.localPosition = new Vector3(x, y, 0f);
-                _shadow.localPosition = new Vector3(0f, -ShadowSize.y * 0.5f, 0f);
-                _body.localPosition = new Vector3(0f, z, 0f);
-                _nose.localPosition = new Vector3(to.Facing * BodySize.x * 0.5f, z + BodySize.y * 0.65f, 0f);
+                var state = (SimState)to.State;
+                var reeling = state == SimState.Hurt || state == SimState.Launched;
+                var frozenByHit = reeling && to.Hitstop > 0;
 
-                var order = Mathf.Clamp(-Mathf.RoundToInt(y * PixelsPerUnit), ShadowSortingOrder + 1, short.MaxValue - 1);
+                // Depth decides draw order; height is extra screen-space Y.
+                _root.localPosition = new Vector3(x, y, 0f);
+                var shake = frozenByHit ? (Time.frameCount % 2 == 0 ? ShakeDistance : -ShakeDistance) : 0f;
+                var pose = Pose.For(state);
+                var rotation = Quaternion.Euler(0f, 0f, pose.Degrees * to.Facing);
+                // Rotate about a point on the body's centre line instead of
+                // the sprite's own pivot at the feet.
+                var pivot = new Vector3(0f, _visual.Size.y * pose.PivotHeight, 0f);
+                var lowered = pose.Lying ? (_visual.Size.y - _visual.Size.x) * 0.5f : 0f;
+                _body.localPosition = new Vector3(shake, z - lowered, 0f) + pivot - rotation * pivot;
+                _body.localRotation = rotation;
+                _nose.localPosition = new Vector3(to.Facing * 0.5f, 0.65f, 0f);
+                _bodyRenderer.color = frozenByHit ? HitFlashColor : _visual.Color;
+
+                var ratio = to.MaxHp > 0 ? Mathf.Clamp01((float)to.Hp / to.MaxHp) : 0f;
+                var barY = z + _visual.Size.y + HealthGap;
+                _healthBack.localPosition = new Vector3(0f, barY, 0f);
+                _healthFill.localPosition = new Vector3(-HealthSize.x * (1f - ratio) * 0.5f, barY, 0f);
+                _healthFill.localScale = new Vector3(HealthSize.x * ratio, HealthSize.y, 1f);
+
+                var order = Mathf.Clamp(-Mathf.RoundToInt(y * PixelsPerUnit), ShadowSortingOrder + 1, short.MaxValue - 8);
                 _bodyRenderer.sortingOrder = order;
                 _noseRenderer.sortingOrder = order + 1;
+                _healthBackRenderer.sortingOrder = order + 2;
+                _healthFillRenderer.sortingOrder = order + 3;
+            }
+
+            /// <summary>
+            /// How the placeholder body is posed in a state: a stand-in for
+            /// hurt, launched and knocked-down sprites.
+            /// </summary>
+            private readonly struct Pose
+            {
+                /// <summary>Degrees the body leans back, before mirroring by facing.</summary>
+                public readonly float Degrees;
+                /// <summary>Height of the point it rotates about, as a fraction of body height.</summary>
+                public readonly float PivotHeight;
+                /// <summary>Whether to lower the body so that its long side rests on the floor.</summary>
+                public readonly bool Lying;
+
+                private Pose(float degrees, float pivotHeight, bool lying)
+                {
+                    Degrees = degrees;
+                    PivotHeight = pivotHeight;
+                    Lying = lying;
+                }
+
+                public static Pose For(SimState state)
+                {
+                    switch (state)
+                    {
+                        case SimState.Hurt: return new Pose(12f, 0f, false);
+                        // Spinning about the middle keeps the body over its hurtbox.
+                        case SimState.Launched: return new Pose(50f, 0.5f, false);
+                        case SimState.Down: return new Pose(90f, 0.5f, true);
+                        case SimState.GetUp: return new Pose(35f, 0f, false);
+                        default: return new Pose(0f, 0f, false);
+                    }
+                }
             }
 
             public void Destroy()
@@ -244,10 +464,10 @@ namespace Relumine.Game
                 UnityEngine.Object.Destroy(_root.gameObject);
             }
 
-            private Transform AddPart(string partName, Sprite square, Vector2 size, Color color, out SpriteRenderer renderer)
+            private static Transform AddPart(Transform parent, string partName, Sprite square, Vector2 size, Color color, out SpriteRenderer renderer)
             {
                 var part = new GameObject(partName).transform;
-                part.SetParent(_root, false);
+                part.SetParent(parent, false);
                 part.localScale = new Vector3(size.x, size.y, 1f);
                 renderer = part.gameObject.AddComponent<SpriteRenderer>();
                 renderer.sprite = square;

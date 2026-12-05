@@ -4,11 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目状态
 
-处于第一阶段（单机战斗原型）的起步：
+处于第一阶段（单机战斗原型）：
 
-- 已落地：cargo workspace、`crates/sim`（定点数、带种子随机数、JSON 数据加载与校验、一个可走位和跳跃的玩家、快照、事件、状态哈希、回放测试）、`crates/sim-ffi`（C ABI 与测试）、`data/game.json`。
-- 已落地：Unity 工程 `client/`（2D URP 模板）、C# 绑定（`client/Assets/Scripts/Native/`）、最小薄壳（`client/Assets/Scripts/Game/`：固定步长驱动、键盘与手柄输入、占位方块显示）、Unity 侧的绑定测试和薄壳冒烟测试。
-- 尚未开始：攻击与受击判定、怪物与 AI、正式美术与音频、`proto/`、`docs/`、服务端。
+- 已落地：cargo workspace、`crates/sim`（定点数、带种子随机数、JSON 数据加载与校验、实体与状态机、帧数据驱动的攻击与受击判定、地面三连击与取消、硬直/击退/顿帧/浮空/倒地/起身、快照、事件、状态哈希、回放测试）、`crates/sim-ffi`（C ABI 与测试）、`data/game.json`（一个角色加一个不会动的训练木桩）。
+- 已落地：Unity 工程 `client/`（2D URP 模板）、C# 绑定（`client/Assets/Scripts/Native/`）、最小薄壳（`client/Assets/Scripts/Game/`：固定步长驱动、键盘与手柄输入、占位方块显示、血条、命中火花、判定框调试显示）、Unity 侧的绑定测试和薄壳冒烟测试。
+- 尚未开始：会动的怪物与 AI、玩家受击（目前没有东西会打玩家）、死亡、空中攻击与技能、正式美术与音频、`proto/`、`docs/`、服务端。
 
 下文未落地的部分是已确定的规划；标注"待定"的部分落地后要回来更新。
 
@@ -67,7 +67,9 @@ docs/             设计文档与素材来源记录
 - 随机数是 `sim::Rng`（SplitMix64），状态哈希用自带的 FNV-1a，不用 `std` 的默认哈希器（跨 Rust 版本不保证稳定）。
 - 数据表里的数值一律是整数：距离和坐标用世界单位（参考分辨率下 1 单位 = 1 像素），速度用单位/秒，加速度用单位/秒²，时长用帧。加载时一次性换算成每 tick 的定点数。JSON 开了 `deny_unknown_fields`，字段拼错会直接报错。
 - Y 轴正方向是远离镜头（屏幕上方）。
-- 目前整份数据是一个 JSON 文档（`data/game.json`，带 `format_version`）。表多起来之后怎么拆分和打包待定。
+- 目前整份数据是一个 JSON 文档（`data/game.json`，带 `format_version`，当前为 2，对应 `sim::DATA_FORMAT_VERSION`）。表多起来之后怎么拆分和打包待定。
+- 数据表之间用名字互相引用（种类引用动画，动画引用攻击和可取消到的动画），加载时解析成下标并校验；引用不存在、名字或 ID 重复都会报错，报错信息带路径（如 `animations[hero_jab1].frames[1].hitbox`）。种类和动画另有数字 `id`，那是给表现层看的，写进快照。
+- 实体 ID 从 1 起按生成顺序分配，0 号玩家固定是 1；实体按 ID 顺序更新。
 
 ### FFI 边界（`sim-ffi` 与 Unity 之间）
 
@@ -88,7 +90,8 @@ docs/             设计文档与素材来源记录
 已落地的具体约定（`crates/sim-ffi/src/lib.rs`）：
 
 - 导出函数统一前缀 `relumine_`，全部返回 `RELUMINE_*` 状态码（0 为成功）；出错后用 `relumine_last_error` 取本线程的错误描述。
-- 跨边界的结构 `PlayerInput`、`EntitySnapshot`、`Event` 定义在 `sim` 里并标了 `#[repr(C)]`。改它们的布局或含义、改导出函数签名或状态码，都要递增 `sim-ffi` 的 `ABI_VERSION`；`abi_struct_layouts` 测试会在布局变化时失败来提醒。
+- 跨边界的结构 `PlayerInput`、`EntitySnapshot`、`Event`、`DebugBox` 定义在 `sim`（`src/types.rs`）里并标了 `#[repr(C)]`。改它们的布局或含义、改导出函数签名或状态码，都要递增 `sim-ffi` 的 `ABI_VERSION`（当前为 2），并同步改 C# 侧的 `SimTypes.cs` 和 `SimNative.AbiVersion`；两侧各有一个布局测试（Rust 的 `abi_struct_layouts`、C# 的 `StructLayoutsMatchNative`）会在布局变化时失败来提醒。
+- `relumine_world_debug_boxes` 返回当前所有受击框和生效中的攻击框（世界坐标），只供调试显示，表现层不得拿它做判定。
 - 快照里的坐标是 `Fx` 的原始 `i32`，C# 侧除以 65536 得到浮点数用于显示。
 - 快照和事件的缓冲区由调用方提供；容量不够时返回 `RELUMINE_ERR_BUFFER_TOO_SMALL` 并写回所需数量，事件不会丢。事件跨多个 tick 累积，取出后才清空。
 - 调用中发生 panic 后该世界被标记为不可用，之后的调用都返回 `RELUMINE_ERR_PANIC`，只能销毁重建。
@@ -107,7 +110,8 @@ docs/             设计文档与素材来源记录
 - 显示换算：100 个模拟单位 = 1 个 Unity 单位；高度 Z 画成屏幕上的额外 Y，绘制顺序由纵深 Y 决定。
 - 数据表目前直接从仓库的 `data/game.json` 读取，只在编辑器里有效；打包进玩家构建的方式待定。Play 时按 F5 重新加载数据表。
 - 原生库不进版本库：`client/Assets/Plugins/macOS/libsim_ffi.dylib` 被忽略，克隆后要先构建并拷贝进去，否则 Unity 侧会报 `DllNotFoundException`。
-- 操作：方向键或 WASD 走位，空格或 C 跳跃；手柄用十字键或左摇杆加南键。
+- 操作：方向键或 WASD 走位，空格或 C 跳跃，X 或 J 攻击；手柄用十字键或左摇杆，南键跳跃，西键攻击。F1 开关判定框显示（绿色是受击框，红色是攻击框），F5 重新加载数据表。
+- 种类 ID 到外观的映射在 `WorldView` 的 `KindVisual` 里；现在是占位方块，受击、浮空、倒地用倾斜角度示意。判定框显示的是最新一个 tick 的状态，不做插值。
 - 工程装了 `com.unity.pipeline` 包，供 Unity CLI（`unity` 命令）驱动打开着的编辑器。CLI 的编辑器控制命令要求编辑器开着 `client/`，这与下文的批处理测试互斥。
 
 已知的工作流限制：Unity 编辑器加载原生库后不会卸载，重新构建 `sim-ffi` 后要重启编辑器才生效。所以调手感优先改 `data/` 并走"重新加载数据表"；需要改 Rust 的逻辑先用 `cargo test` 和回放测试验证，再进编辑器看效果。
@@ -118,6 +122,17 @@ docs/             设计文档与素材来源记录
 - 动画是精灵帧动画；每个动画帧携带自己的攻击框、受击框和可取消窗口，由 `data/` 定义。帧数据属于玩法数据，由 `sim` 解析；Unity 只拿动画 ID 和帧号去显示对应精灵。
 - 打击感参数（顿帧、击退、浮空力、硬直时长）属于攻击数据，不写死在代码里。
 - 加内容（新技能、新怪物、新房间）应当只改 `data/`，不改代码。
+
+已落地的具体约定（`crates/sim/src/entity.rs`、`combat.rs`）：
+
+- 状态：`Idle`、`Walk`、`Jump`、`Attack`、`Hurt`（地面硬直）、`Launched`（被打飞）、`Down`（倒地）、`GetUp`（起身）。每个种类给每个状态指定一个动画；`Attack` 的动画来自 `ground_attack` 和连段。
+- 数据表的分工：种类（`kinds`）管阵营、血量、移动参数、受击框和各状态动画；动画（`animations`）是帧的列表，每帧有持续 tick 数，可带攻击框（`hitbox`）、可取消标记（`cancel`）和前冲速度（`advance`），动画级别有 `attack`、`cancel_into`、`loop`、`invulnerable`；攻击（`attacks`）管伤害、纵深容差、顿帧、硬直、击退、挑飞力度（`launch` 打地面目标，`air_launch` 打空中目标）。
+- 受击框目前每个种类只有一个，不随动画帧变化；动画标了 `invulnerable`（倒地、起身）时没有受击框。
+- 每个 tick 先按 ID 顺序更新所有实体，再统一判定命中：先收集全部命中再逐个结算，所以同一 tick 内互相命中会同时成立。不同阵营才会命中；一次挥击对同一目标只命中一次（进入新动画时清空命中记录）。
+- 命中结果：目标在空中或攻击的 `launch` 大于 0 时进入 `Launched`，否则进入 `Hurt` 并持续 `hitstun` 个 tick。击退方向是攻击者的朝向。`Launched` 落地后依次进入 `Down`、`GetUp`，时长由对应动画的总帧长决定。
+- 时间约定：在 tick T 进入一个动画，T 这一帧显示第 0 帧；一个状态在 tick T 结束，T 这一帧就已经换成下一个状态并可以行动。命中发生的那个 tick 之后，攻防双方各冻结 `hitstop` 个 tick；冻结期间按下的攻击会保留，输入缓冲也不倒计时。
+- 攻击输入有缓冲（`rules.input_buffer`，单位 tick）：提前按下的攻击在可以出招或进入可取消帧时生效。连段靠可取消帧加 `cancel_into` 推进。
+- 木桩的回血：种类的 `regen_delay` 大于 0 时，连续这么多 tick 没被打就回满血。
 
 ### 权威模型与服务端
 
@@ -139,7 +154,8 @@ docs/             设计文档与素材来源记录
 
 - 玩法判定的测试全部写在 `crates/sim`，用 `cargo test` 跑，不需要启动 Unity。
 - 回放测试：固定种子加一段输入序列，断言若干帧后的状态哈希。改动玩法规则导致哈希变化时，确认是预期变化后再更新基准。基准在 `crates/sim/tests/replay.rs`。
-- `sim` 的测试用 `crates/sim/tests/fixtures/` 下的固定数据，不用 `data/game.json`，这样调手感不会动到测试预期；`data/game.json` 只有一个"能加载"的测试。
+- `sim` 的测试用 `crates/sim/tests/fixtures/` 下的固定数据，不用 `data/game.json`，这样调手感不会动到测试预期；`data/game.json` 只有一个"能加载"的测试。`sim-ffi` 的测试和 Unity 侧的绑定测试读的也是这份固定数据。
+- 战斗规则的测试在 `crates/sim/tests/combat.rs`，断言的是按固定数据手算出来的逐 tick 时间线；改规则时先重新手算，再改断言。
 - Unity 侧只测绑定和表现，不测玩法规则。
 
 ## 命令

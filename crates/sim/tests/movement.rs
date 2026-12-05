@@ -1,20 +1,27 @@
 mod common;
 
-use common::{hold, player, units, world};
+use common::{HERO, edited, events_of, hold, player, units, world};
 use sim::buttons::{DOWN, JUMP, LEFT, RIGHT, UP};
-use sim::{Action, EventKind, Facing, PlayerInput, World};
+use sim::{EventKind, Facing, PlayerInput, State};
+
+const HERO_IDLE: u16 = 1;
+const HERO_WALK: u16 = 2;
+const HERO_JUMP: u16 = 3;
 
 #[test]
 fn spawns_idle_at_spawn_point() {
     let world = world(1);
     assert_eq!(world.tick(), 0);
-    assert_eq!(world.entity_count(), 1);
+    assert_eq!(world.entity_count(), 2);
 
     let p = player(&world);
+    assert_eq!(p.id, HERO);
     assert_eq!((p.x, p.y, p.z), (units(100), units(100), 0));
     assert_eq!(p.facing, Facing::Right as i8);
-    assert_eq!(p.action, Action::Idle as u8);
-    assert_eq!(p.action_tick, 0);
+    assert_eq!(p.state, State::Idle as u8);
+    assert_eq!((p.kind, p.anim, p.frame), (1, HERO_IDLE, 0));
+    assert_eq!((p.hp, p.max_hp), (100, 100));
+    assert_eq!((p.hitstop, p.reserved), (0, 0));
 }
 
 #[test]
@@ -24,13 +31,34 @@ fn walks_at_data_driven_speed() {
 
     let p = player(&world);
     assert_eq!((p.x, p.y), (units(140), units(120)));
-    assert_eq!(p.action, Action::Walk as u8);
-    assert_eq!(p.action_tick, 9);
+    assert_eq!(p.state, State::Walk as u8);
+    // Walk frames last 6 ticks each; the 10th tick shows the second one.
+    assert_eq!((p.anim, p.frame), (HERO_WALK, 1));
 
     hold(&mut world, LEFT | DOWN, 5);
     let p = player(&world);
     assert_eq!((p.x, p.y), (units(120), units(110)));
     assert_eq!(p.facing, Facing::Left as i8);
+
+    hold(&mut world, 0, 1);
+    let p = player(&world);
+    assert_eq!(p.state, State::Idle as u8);
+    assert_eq!((p.anim, p.frame), (HERO_IDLE, 0));
+}
+
+#[test]
+fn looping_animation_wraps() {
+    let mut world = world(1);
+    // Idle frames last 10 ticks each: frame 0 on ticks 0-9, frame 1 on
+    // ticks 10-19, frame 0 again from tick 20.
+    hold(&mut world, 0, 9);
+    assert_eq!(player(&world).frame, 0);
+    hold(&mut world, 0, 1);
+    assert_eq!(player(&world).frame, 1);
+    hold(&mut world, 0, 9);
+    assert_eq!(player(&world).frame, 1);
+    hold(&mut world, 0, 1);
+    assert_eq!(player(&world).frame, 0);
 }
 
 #[test]
@@ -40,7 +68,7 @@ fn opposing_directions_cancel() {
 
     let p = player(&world);
     assert_eq!((p.x, p.y), (units(100), units(100)));
-    assert_eq!(p.action, Action::Idle as u8);
+    assert_eq!(p.state, State::Idle as u8);
     assert_eq!(p.facing, Facing::Right as i8);
 }
 
@@ -66,7 +94,6 @@ fn stays_inside_room() {
 #[test]
 fn jump_follows_gravity_and_lands() {
     let mut world = world(1);
-    world.clear_events();
 
     // With jump speed 10 and gravity 1 per tick, height after n airborne
     // ticks is 10n - n(n-1)/2: apex 55 at ticks 10 and 11, ground at 21.
@@ -83,17 +110,34 @@ fn jump_follows_gravity_and_lands() {
     assert_eq!(heights.iter().copied().max(), Some(units(55)));
 
     let p = player(&world);
-    assert_eq!(p.action, Action::Idle as u8);
+    assert_eq!(p.state, State::Idle as u8);
 
-    let events: Vec<_> = world.events().iter().map(|e| (e.tick, e.kind)).collect();
+    let events: Vec<_> = world
+        .events()
+        .iter()
+        .map(|e| (e.tick, e.kind, e.entity))
+        .collect();
     assert_eq!(
         events,
         [
-            (1, EventKind::Jumped as u32),
-            (21, EventKind::Landed as u32)
+            (1, EventKind::Jumped as u32, HERO),
+            (21, EventKind::Landed as u32, HERO)
         ]
     );
-    assert!(world.events().iter().all(|e| e.entity == p.id));
+}
+
+#[test]
+fn jump_animation_holds_its_last_frame() {
+    let mut world = world(1);
+    hold(&mut world, JUMP, 1);
+    assert_eq!((player(&world).anim, player(&world).frame), (HERO_JUMP, 0));
+    assert_eq!(player(&world).state, State::Jump as u8);
+
+    // Two 4-tick frames, then the animation has nothing left to show.
+    hold(&mut world, 0, 4);
+    assert_eq!(player(&world).frame, 1);
+    hold(&mut world, 0, 10);
+    assert_eq!((player(&world).anim, player(&world).frame), (HERO_JUMP, 1));
 }
 
 #[test]
@@ -101,15 +145,14 @@ fn holding_jump_does_not_rejump() {
     let mut world = world(1);
     hold(&mut world, JUMP, 60);
 
-    let jumps = count(&world, EventKind::Jumped);
-    assert_eq!(jumps, 1);
+    assert_eq!(events_of(&world, EventKind::Jumped).len(), 1);
     assert_eq!(player(&world).z, 0);
 
     // Releasing and pressing again starts a new jump.
     hold(&mut world, 0, 1);
     hold(&mut world, JUMP, 1);
-    assert_eq!(count(&world, EventKind::Jumped), 2);
-    assert_eq!(player(&world).action, Action::Jump as u8);
+    assert_eq!(events_of(&world, EventKind::Jumped).len(), 2);
+    assert_eq!(player(&world).state, State::Jump as u8);
 }
 
 #[test]
@@ -120,7 +163,7 @@ fn can_steer_in_the_air() {
     let p = player(&world);
     assert_eq!(p.x, units(120));
     assert!(p.z > 0);
-    assert_eq!(p.action, Action::Jump as u8);
+    assert_eq!(p.state, State::Jump as u8);
 }
 
 #[test]
@@ -139,12 +182,14 @@ fn reload_changes_tuning_but_keeps_state() {
     hold(&mut world, RIGHT, 10);
     let before = player(&world);
 
-    let faster = String::from_utf8(common::BASIC.to_vec())
-        .unwrap()
-        .replace("\"walk_speed_x\": 240", "\"walk_speed_x\": 480");
-    world.reload_data(faster.as_bytes()).unwrap();
-    assert_eq!(player(&world), before);
+    let faster = edited("\"walk_speed_x\": 240", "\"walk_speed_x\": 480");
+    world.reload_data(&faster).unwrap();
+    let after = player(&world);
+    assert_eq!((after.x, after.y, after.z), (before.x, before.y, before.z));
+    assert_eq!((after.hp, after.state), (before.hp, before.state));
     assert_eq!(world.tick(), 10);
+    // Frame data may have changed, so the animation starts over.
+    assert_eq!((before.frame, after.frame), (1, 0));
 
     hold(&mut world, RIGHT, 10);
     assert_eq!(player(&world).x, before.x + units(80));
@@ -157,12 +202,4 @@ fn failed_reload_keeps_previous_data() {
 
     hold(&mut world, RIGHT, 10);
     assert_eq!(player(&world).x, units(140));
-}
-
-fn count(world: &World, kind: EventKind) -> usize {
-    world
-        .events()
-        .iter()
-        .filter(|e| e.kind == kind as u32)
-        .count()
 }

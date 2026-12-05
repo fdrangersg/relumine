@@ -39,12 +39,22 @@ namespace Relumine.Game
         /// <summary>How far the rendered frame is between Previous (0) and Current (1).</summary>
         public float Alpha { get; private set; }
 
+        /// <summary>
+        /// Hurtboxes and active hitboxes as of the latest tick. Only filled
+        /// while <see cref="CollectDebugBoxes"/> is set.
+        /// </summary>
+        public IReadOnlyList<DebugBox> DebugBoxes => _debugBoxes;
+
+        /// <summary>Whether to fetch debug boxes from the simulation every tick.</summary>
+        public bool CollectDebugBoxes = true;
+
         /// <summary>The data most recently accepted by the simulation.</summary>
         public byte[] Data { get; private set; }
 
         private SimWorld _world;
         private List<EntitySnapshot> _previous = new List<EntitySnapshot>();
         private List<EntitySnapshot> _current = new List<EntitySnapshot>();
+        private readonly List<DebugBox> _debugBoxes = new List<DebugBox>();
         private float _accumulator;
         private Buttons _latched;
 
@@ -54,6 +64,7 @@ namespace Relumine.Game
             _world = new SimWorld(Data, (ulong)DateTime.UtcNow.Ticks);
             CopySnapshot(_current);
             CopySnapshot(_previous);
+            CopyDebugBoxes();
         }
 
         private void OnDestroy()
@@ -96,6 +107,8 @@ namespace Relumine.Game
                 var data = GameDataFile.Read();
                 _world.ReloadData(data);
                 Data = data;
+                CopySnapshot(_current);
+                CopyDebugBoxes();
                 DataReloaded?.Invoke();
                 Debug.Log($"Reloaded {GameDataFile.FullPath}");
             }
@@ -115,6 +128,7 @@ namespace Relumine.Game
 
             (_previous, _current) = (_current, _previous);
             CopySnapshot(_current);
+            CopyDebugBoxes();
 
             if (EventRaised != null)
             {
@@ -126,6 +140,20 @@ namespace Relumine.Game
             else
             {
                 _world.DrainEvents();
+            }
+        }
+
+        private void CopyDebugBoxes()
+        {
+            _debugBoxes.Clear();
+            if (!CollectDebugBoxes)
+            {
+                return;
+            }
+
+            foreach (var box in _world.ReadDebugBoxes())
+            {
+                _debugBoxes.Add(box);
             }
         }
 

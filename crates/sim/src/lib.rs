@@ -15,20 +15,26 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod combat;
 mod data;
+mod entity;
 mod error;
 mod fixed;
 mod hash;
 mod rng;
+mod types;
 mod world;
 
 pub use error::SimError;
 pub use fixed::Fx;
 pub use rng::Rng;
-pub use world::{Action, EntitySnapshot, Event, EventKind, Facing, PlayerInput, World, buttons};
+pub use types::{
+    DebugBox, DebugBoxKind, EntitySnapshot, Event, EventKind, Facing, PlayerInput, State, buttons,
+};
+pub use world::World;
 
 /// Fixed simulation rate. One call to [`World::step`] advances one tick.
 pub const TICKS_PER_SECOND: i32 = 60;
 
 /// Version of the JSON data format accepted by [`World::new`].
-pub const DATA_FORMAT_VERSION: u32 = 1;
+pub const DATA_FORMAT_VERSION: u32 = 2;

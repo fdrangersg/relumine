@@ -19,6 +19,7 @@ namespace Relumine.Game
                 if (keyboard.upArrowKey.isPressed || keyboard.wKey.isPressed) buttons |= Buttons.Up;
                 if (keyboard.downArrowKey.isPressed || keyboard.sKey.isPressed) buttons |= Buttons.Down;
                 if (keyboard.spaceKey.isPressed || keyboard.cKey.isPressed) buttons |= Buttons.Jump;
+                if (keyboard.xKey.isPressed || keyboard.jKey.isPressed) buttons |= Buttons.Attack;
             }
 
             var gamepad = Gamepad.current;
@@ -29,6 +30,7 @@ namespace Relumine.Game
                 if (gamepad.dpad.up.isPressed || gamepad.leftStick.up.isPressed) buttons |= Buttons.Up;
                 if (gamepad.dpad.down.isPressed || gamepad.leftStick.down.isPressed) buttons |= Buttons.Down;
                 if (gamepad.buttonSouth.isPressed) buttons |= Buttons.Jump;
+                if (gamepad.buttonWest.isPressed) buttons |= Buttons.Attack;
             }
 
             return buttons;
@@ -44,19 +46,26 @@ namespace Relumine.Game
             var buttons = Buttons.None;
 
             var keyboard = Keyboard.current;
-            if (keyboard != null
-                && (keyboard.spaceKey.wasPressedThisFrame || keyboard.cKey.wasPressedThisFrame))
+            if (keyboard != null)
             {
-                buttons |= Buttons.Jump;
+                if (keyboard.spaceKey.wasPressedThisFrame || keyboard.cKey.wasPressedThisFrame) buttons |= Buttons.Jump;
+                if (keyboard.xKey.wasPressedThisFrame || keyboard.jKey.wasPressedThisFrame) buttons |= Buttons.Attack;
             }
 
             var gamepad = Gamepad.current;
-            if (gamepad != null && gamepad.buttonSouth.wasPressedThisFrame)
+            if (gamepad != null)
             {
-                buttons |= Buttons.Jump;
+                if (gamepad.buttonSouth.wasPressedThisFrame) buttons |= Buttons.Jump;
+                if (gamepad.buttonWest.wasPressedThisFrame) buttons |= Buttons.Attack;
             }
 
             return buttons;
+        }
+
+        public static bool ToggleDebugBoxesPressed()
+        {
+            var keyboard = Keyboard.current;
+            return keyboard != null && keyboard.f1Key.wasPressedThisFrame;
         }
 
         public static bool ReloadDataPressed()

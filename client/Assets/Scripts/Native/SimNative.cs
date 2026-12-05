@@ -14,7 +14,7 @@ namespace Relumine.Native
         private const string Library = "sim_ffi";
 
         /// <summary>The ABI version these bindings were written against.</summary>
-        public const uint AbiVersion = 1;
+        public const uint AbiVersion = 2;
 
         [DllImport(Library)]
         public static extern uint relumine_abi_version();
@@ -40,6 +40,10 @@ namespace Relumine.Native
         [DllImport(Library)]
         public static extern int relumine_world_drain_events(
             IntPtr world, [Out] SimEvent[] buffer, UIntPtr capacity, out UIntPtr count);
+
+        [DllImport(Library)]
+        public static extern int relumine_world_debug_boxes(
+            IntPtr world, [Out] DebugBox[] buffer, UIntPtr capacity, out UIntPtr count);
 
         [DllImport(Library)]
         public static extern int relumine_world_reload_data(

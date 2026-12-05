@@ -1,15 +1,109 @@
 {
-  "format_version": 1,
+  "format_version": 2,
+  "rules": { "input_buffer": 8 },
+  "player_kind": "hero",
   "room": {
     "width": 1600,
-    "depth": 240
+    "depth": 240,
+    "player_spawn": { "x": 200, "y": 120 },
+    "spawns": [
+      { "kind": "dummy", "x": 520, "y": 120, "facing": "left" }
+    ]
   },
-  "player": {
-    "spawn_x": 200,
-    "spawn_y": 120,
-    "walk_speed_x": 240,
-    "walk_speed_y": 150,
-    "jump_speed": 780,
-    "gravity": 2400
-  }
+  "kinds": [
+    {
+      "name": "hero",
+      "id": 1,
+      "team": 1,
+      "max_hp": 100,
+      "walk_speed_x": 240,
+      "walk_speed_y": 150,
+      "jump_speed": 780,
+      "gravity": 2400,
+      "friction": 1800,
+      "hurtbox": { "x": -18, "z": 0, "w": 36, "h": 88 },
+      "animations": {
+        "idle": "hero_idle",
+        "walk": "hero_walk",
+        "jump": "hero_jump",
+        "hurt": "hero_hurt",
+        "launched": "hero_launched",
+        "down": "hero_down",
+        "getup": "hero_getup"
+      },
+      "ground_attack": "hero_jab1"
+    },
+    {
+      "name": "dummy",
+      "id": 2,
+      "team": 2,
+      "max_hp": 300,
+      "regen_delay": 180,
+      "gravity": 2400,
+      "friction": 1500,
+      "hurtbox": { "x": -22, "z": 0, "w": 44, "h": 96 },
+      "animations": {
+        "idle": "dummy_idle",
+        "walk": "dummy_idle",
+        "jump": "dummy_idle",
+        "hurt": "dummy_hurt",
+        "launched": "dummy_launched",
+        "down": "dummy_down",
+        "getup": "dummy_getup"
+      }
+    }
+  ],
+  "animations": [
+    { "name": "hero_idle", "id": 1, "loop": true, "frames": [{ "ticks": 8 }] },
+    { "name": "hero_walk", "id": 2, "loop": true, "frames": [{ "ticks": 8 }] },
+    { "name": "hero_jump", "id": 3, "frames": [{ "ticks": 8 }] },
+    { "name": "hero_hurt", "id": 4, "frames": [{ "ticks": 8 }] },
+    { "name": "hero_launched", "id": 5, "frames": [{ "ticks": 8 }] },
+    { "name": "hero_down", "id": 6, "invulnerable": true, "frames": [{ "ticks": 40 }] },
+    { "name": "hero_getup", "id": 7, "invulnerable": true, "frames": [{ "ticks": 18 }] },
+    {
+      "name": "hero_jab1",
+      "id": 10,
+      "attack": "hero_jab1",
+      "cancel_into": "hero_jab2",
+      "frames": [
+        { "ticks": 4 },
+        { "ticks": 3, "hitbox": { "x": 14, "z": 44, "w": 62, "h": 26 }, "advance": 90 },
+        { "ticks": 9, "cancel": true },
+        { "ticks": 6 }
+      ]
+    },
+    {
+      "name": "hero_jab2",
+      "id": 11,
+      "attack": "hero_jab2",
+      "cancel_into": "hero_jab3",
+      "frames": [
+        { "ticks": 5 },
+        { "ticks": 3, "hitbox": { "x": 14, "z": 40, "w": 70, "h": 30 }, "advance": 120 },
+        { "ticks": 10, "cancel": true },
+        { "ticks": 7 }
+      ]
+    },
+    {
+      "name": "hero_jab3",
+      "id": 12,
+      "attack": "hero_jab3",
+      "frames": [
+        { "ticks": 7 },
+        { "ticks": 4, "hitbox": { "x": 10, "z": 30, "w": 66, "h": 80 }, "advance": 60 },
+        { "ticks": 18 }
+      ]
+    },
+    { "name": "dummy_idle", "id": 20, "loop": true, "frames": [{ "ticks": 8 }] },
+    { "name": "dummy_hurt", "id": 21, "frames": [{ "ticks": 8 }] },
+    { "name": "dummy_launched", "id": 22, "frames": [{ "ticks": 8 }] },
+    { "name": "dummy_down", "id": 23, "invulnerable": true, "frames": [{ "ticks": 36 }] },
+    { "name": "dummy_getup", "id": 24, "invulnerable": true, "frames": [{ "ticks": 16 }] }
+  ],
+  "attacks": [
+    { "name": "hero_jab1", "damage": 6, "depth": 28, "hitstop": 4, "hitstun": 20, "knockback": 150, "air_launch": 420 },
+    { "name": "hero_jab2", "damage": 7, "depth": 28, "hitstop": 5, "hitstun": 22, "knockback": 180, "air_launch": 440 },
+    { "name": "hero_jab3", "damage": 12, "depth": 30, "hitstop": 8, "hitstun": 26, "knockback": 140, "launch": 760, "air_launch": 620 }
+  ]
 }

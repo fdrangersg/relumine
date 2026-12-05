@@ -45,6 +45,12 @@ impl Fx {
     pub const fn abs(self) -> Fx {
         Fx(self.0.saturating_abs())
     }
+
+    /// The value halfway between `self` and `other`, rounded toward negative
+    /// infinity. Never overflows.
+    pub const fn midpoint(self, other: Fx) -> Fx {
+        Fx(((self.0 as i64 + other.0 as i64) >> 1) as i32)
+    }
 }
 
 const fn saturate(wide: i64) -> i32 {
@@ -179,6 +185,19 @@ mod tests {
         assert_eq!(Fx::MAX * Fx::MAX, Fx::MAX);
         assert_eq!(Fx::MAX * -2, Fx::MIN);
         assert_eq!(Fx::MAX / Fx::from_raw(1), Fx::MAX);
+    }
+
+    #[test]
+    fn midpoint_never_overflows() {
+        assert_eq!(
+            Fx::from_int(2).midpoint(Fx::from_int(5)),
+            Fx::from_ratio(7, 2)
+        );
+        assert_eq!(Fx::from_int(-3).midpoint(Fx::from_int(3)), Fx::ZERO);
+        assert_eq!(Fx::MAX.midpoint(Fx::MAX), Fx::MAX);
+        assert_eq!(Fx::MIN.midpoint(Fx::MIN), Fx::MIN);
+        assert_eq!(Fx::from_raw(1).midpoint(Fx::from_raw(2)).raw(), 1);
+        assert_eq!(Fx::from_raw(-1).midpoint(Fx::from_raw(-2)).raw(), -2);
     }
 
     #[test]
