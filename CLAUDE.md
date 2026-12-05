@@ -7,7 +7,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 处于第一阶段（单机战斗原型）的起步：
 
 - 已落地：cargo workspace、`crates/sim`（定点数、带种子随机数、JSON 数据加载与校验、一个可走位和跳跃的玩家、快照、事件、状态哈希、回放测试）、`crates/sim-ffi`（C ABI 与测试）、`data/game.json`。
-- 尚未开始：Unity 工程（`client/`）及其 C# 绑定、攻击与受击判定、怪物与 AI、`proto/`、`docs/`、服务端。
+- 已落地：Unity 工程 `client/`（2D URP 模板）、C# 绑定（`client/Assets/Scripts/Native/`）、最小薄壳（`client/Assets/Scripts/Game/`：固定步长驱动、键盘与手柄输入、占位方块显示）、Unity 侧的绑定测试和薄壳冒烟测试。
+- 尚未开始：攻击与受击判定、怪物与 AI、正式美术与音频、`proto/`、`docs/`、服务端。
 
 下文未落地的部分是已确定的规划；标注"待定"的部分落地后要回来更新。
 
@@ -98,6 +99,17 @@ docs/             设计文档与素材来源记录
 - 表现层按快照驱动精灵、排序、镜头，按事件播放特效和音效；UI 只读快照。
 - 精灵、音频等表现资源由数据表里的 ID 映射到 Unity 资源，映射表放客户端。
 
+已落地的具体约定：
+
+- `Relumine.Native` 程序集不引用 UnityEngine（`noEngineReferences`），只有 P/Invoke 声明、镜像结构和 `SimWorld` 封装。`SimWorld` 是 C# 侧调用原生库的唯一入口。
+- 场景不手工连线：`GameBootstrap` 在进入 Play 时用代码创建 `Sim` 对象（挂 `SimRunner` 和 `WorldView`）。`Assets/Scenes/Prototype.unity` 只提供相机和全局 2D 光源。
+- `SimRunner` 以 60 tick/s 驱动 `step`，保留最近两帧快照；`WorldView` 在两帧之间插值。一次点按可能落在两个 tick 之间，所以按下沿会被锁存到下一个 tick。
+- 显示换算：100 个模拟单位 = 1 个 Unity 单位；高度 Z 画成屏幕上的额外 Y，绘制顺序由纵深 Y 决定。
+- 数据表目前直接从仓库的 `data/game.json` 读取，只在编辑器里有效；打包进玩家构建的方式待定。Play 时按 F5 重新加载数据表。
+- 原生库不进版本库：`client/Assets/Plugins/macOS/libsim_ffi.dylib` 被忽略，克隆后要先构建并拷贝进去，否则 Unity 侧会报 `DllNotFoundException`。
+- 操作：方向键或 WASD 走位，空格或 C 跳跃；手柄用十字键或左摇杆加南键。
+- 工程装了 `com.unity.pipeline` 包，供 Unity CLI（`unity` 命令）驱动打开着的编辑器。CLI 的编辑器控制命令要求编辑器开着 `client/`，这与下文的批处理测试互斥。
+
 已知的工作流限制：Unity 编辑器加载原生库后不会卸载，重新构建 `sim-ffi` 后要重启编辑器才生效。所以调手感优先改 `data/` 并走"重新加载数据表"；需要改 Rust 的逻辑先用 `cargo test` 和回放测试验证，再进编辑器看效果。
 
 ### 战斗模型
@@ -148,13 +160,23 @@ cargo fmt --check
 cargo build -p sim-ffi --release
 ```
 
-以下依赖 Unity 工程，`client/` 建好后核实：
+Unity 侧，以下命令已核实可用（从仓库根目录执行）：
 
 ```bash
-# 把原生库放进 Unity 工程（之后重启 Unity 编辑器）
+# 把原生库放进 Unity 工程（克隆后必做；改了 Rust 之后重做，并重启 Unity 编辑器）
+cargo build -p sim-ffi --release
 cp target/release/libsim_ffi.dylib client/Assets/Plugins/macOS/
 
-# Unity 侧测试（可执行文件路径随安装版本而定）
-UNITY="/Applications/Unity/Hub/Editor/<version>/Unity.app/Contents/MacOS/Unity"
-"$UNITY" -batchmode -projectPath client -runTests -testPlatform EditMode -testResults results.xml
+# Unity 侧测试（版本号以 client/ProjectSettings/ProjectVersion.txt 为准）
+UNITY="/Applications/Unity/Hub/Editor/6000.6.12f1/Unity.app/Contents/MacOS/Unity"
+"$UNITY" -batchmode -projectPath "$PWD/client" -runTests -testPlatform EditMode \
+  -testResults "$PWD/client/test-results-edit.xml" -logFile -
+"$UNITY" -batchmode -projectPath "$PWD/client" -runTests -testPlatform PlayMode \
+  -testResults "$PWD/client/test-results-play.xml" -logFile -
 ```
+
+批处理跑测试的注意事项：
+
+- 不要加 `-quit`，`-runTests` 跑完会自己退出；退出码 0 是全部通过，2 是有测试失败。结果在 NUnit XML 里，编译错误在日志里搜 `error CS`。
+- 同一个工程不能同时被两个 Unity 实例打开：编辑器开着 `client/` 时批处理会失败，先关掉编辑器。
+- 批处理模式没有垂直同步，渲染帧远多于模拟 tick。PlayMode 测试里等待要按 tick 数或真实时间，不要按帧数。

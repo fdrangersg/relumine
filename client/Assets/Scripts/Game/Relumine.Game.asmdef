@@ -1,0 +1,17 @@
+{
+    "name": "Relumine.Game",
+    "rootNamespace": "Relumine.Game",
+    "references": [
+        "Relumine.Native",
+        "Unity.InputSystem"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
