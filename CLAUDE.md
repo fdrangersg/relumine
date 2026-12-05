@@ -4,7 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目状态
 
-仓库目前只有本文件，尚无代码。下文是已确定的规划；标注"待定"的部分落地后要回来更新，命令一节在工程脚手架建好并实际跑通后再改成确定写法。
+处于第一阶段（单机战斗原型）的起步：
+
+- 已落地：cargo workspace、`crates/sim`（定点数、带种子随机数、JSON 数据加载与校验、一个可走位和跳跃的玩家、快照、事件、状态哈希、回放测试）、`crates/sim-ffi`（C ABI 与测试）、`data/game.json`。
+- 尚未开始：Unity 工程（`client/`）及其 C# 绑定、攻击与受击判定、怪物与 AI、`proto/`、`docs/`、服务端。
+
+下文未落地的部分是已确定的规划；标注"待定"的部分落地后要回来更新。
 
 ## 项目定位
 
@@ -55,6 +60,14 @@ docs/             设计文档与素材来源记录
 
 确定性是后续回放测试、服务端校验和组队帧同步的共同前提。
 
+已落地的具体约定：
+
+- 定点数是 `sim::Fx`（Q16.16，底层 `i32`）。所有运算饱和而不是回绕，debug 与 release 结果一致；release 配置也开着 `overflow-checks`。`sim` 里禁止浮点运算（crate 级 `deny(clippy::float_arithmetic)`）和 `unsafe`。
+- 随机数是 `sim::Rng`（SplitMix64），状态哈希用自带的 FNV-1a，不用 `std` 的默认哈希器（跨 Rust 版本不保证稳定）。
+- 数据表里的数值一律是整数：距离和坐标用世界单位（参考分辨率下 1 单位 = 1 像素），速度用单位/秒，加速度用单位/秒²，时长用帧。加载时一次性换算成每 tick 的定点数。JSON 开了 `deny_unknown_fields`，字段拼错会直接报错。
+- Y 轴正方向是远离镜头（屏幕上方）。
+- 目前整份数据是一个 JSON 文档（`data/game.json`，带 `format_version`）。表多起来之后怎么拆分和打包待定。
+
 ### FFI 边界（`sim-ffi` 与 Unity 之间）
 
 接口保持粗粒度，每逻辑帧只跨几次边界，不做逐实体调用：
@@ -70,6 +83,14 @@ docs/             设计文档与素材来源记录
 - 只暴露 C ABI 的普通函数和 `#[repr(C)]` 的扁平结构；不跨边界传 Rust 所有权或回调。
 - Rust panic 不得穿过边界：每个导出函数用 `catch_unwind` 包住并返回错误码。
 - C# 侧的绑定集中在 `client/Assets/Scripts/Native/` 一处；快照和事件结构改动时两侧同步改，并带一个版本号在创建世界时校验。
+
+已落地的具体约定（`crates/sim-ffi/src/lib.rs`）：
+
+- 导出函数统一前缀 `relumine_`，全部返回 `RELUMINE_*` 状态码（0 为成功）；出错后用 `relumine_last_error` 取本线程的错误描述。
+- 跨边界的结构 `PlayerInput`、`EntitySnapshot`、`Event` 定义在 `sim` 里并标了 `#[repr(C)]`。改它们的布局或含义、改导出函数签名或状态码，都要递增 `sim-ffi` 的 `ABI_VERSION`；`abi_struct_layouts` 测试会在布局变化时失败来提醒。
+- 快照里的坐标是 `Fx` 的原始 `i32`，C# 侧除以 65536 得到浮点数用于显示。
+- 快照和事件的缓冲区由调用方提供；容量不够时返回 `RELUMINE_ERR_BUFFER_TOO_SMALL` 并写回所需数量，事件不会丢。事件跨多个 tick 累积，取出后才清空。
+- 调用中发生 panic 后该世界被标记为不可用，之后的调用都返回 `RELUMINE_ERR_PANIC`，只能销毁重建。
 
 ### Unity 薄壳
 
@@ -105,21 +126,32 @@ docs/             设计文档与素材来源记录
 ## 测试策略
 
 - 玩法判定的测试全部写在 `crates/sim`，用 `cargo test` 跑，不需要启动 Unity。
-- 回放测试：固定种子加一段输入序列，断言若干帧后的状态哈希。改动玩法规则导致哈希变化时，确认是预期变化后再更新基准。
+- 回放测试：固定种子加一段输入序列，断言若干帧后的状态哈希。改动玩法规则导致哈希变化时，确认是预期变化后再更新基准。基准在 `crates/sim/tests/replay.rs`。
+- `sim` 的测试用 `crates/sim/tests/fixtures/` 下的固定数据，不用 `data/game.json`，这样调手感不会动到测试预期；`data/game.json` 只有一个"能加载"的测试。
 - Unity 侧只测绑定和表现，不测玩法规则。
 
-## 命令（规划，脚手架落地后核实）
+## 命令
+
+Rust 工具链版本由 `rust-toolchain.toml` 固定，在仓库内直接用 `cargo` 即可。以下 Rust 命令已核实可用：
 
 ```bash
-# 战斗核心
 cargo build
+cargo test                        # 全部测试（sim 与 sim-ffi）
 cargo test -p sim                 # sim 全部测试
 cargo test -p sim <test_name>     # 单个测试
+cargo test -p sim --test replay   # 只跑回放测试
+cargo test --release              # 确认 release 配置下结果一致
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 
-# 构建原生库并放进 Unity 工程（Apple Silicon；之后重启 Unity 编辑器）
+# 构建原生库，产物在 target/release/libsim_ffi.dylib（arm64）
 cargo build -p sim-ffi --release
+```
+
+以下依赖 Unity 工程，`client/` 建好后核实：
+
+```bash
+# 把原生库放进 Unity 工程（之后重启 Unity 编辑器）
 cp target/release/libsim_ffi.dylib client/Assets/Plugins/macOS/
 
 # Unity 侧测试（可执行文件路径随安装版本而定）

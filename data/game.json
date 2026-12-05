@@ -1,0 +1,15 @@
+{
+  "format_version": 1,
+  "room": {
+    "width": 1600,
+    "depth": 240
+  },
+  "player": {
+    "spawn_x": 200,
+    "spawn_y": 120,
+    "walk_speed_x": 240,
+    "walk_speed_y": 150,
+    "jump_speed": 780,
+    "gravity": 2400
+  }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "sim-ffi"
+description = "C ABI wrapper around `sim` for the Unity client."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sim.workspace = true

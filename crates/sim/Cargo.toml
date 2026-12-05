@@ -1,0 +1,11 @@
+[package]
+name = "sim"
+description = "Deterministic combat simulation core: pure logic, no IO, no threads, no clock."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

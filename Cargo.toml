@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/sim", "crates/sim-ffi"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sim = { path = "crates/sim" }
+
+# Integer overflow must behave the same in debug and release builds, otherwise
+# the two profiles could diverge and break replay determinism.
+[profile.release]
+overflow-checks = true
